@@ -30,6 +30,20 @@ from config.tk_env import ensure_tcl_tk_paths  # noqa: E402
 ensure_tcl_tk_paths()  # must run before any Tk window (incl. error dialogs) is created
 
 log = logging.getLogger("app")
+_instance_handle = None  # kept for the life of the process
+
+
+def _single_instance() -> bool:
+    """True if this is the only running copy (Windows named mutex; always True elsewhere)."""
+    global _instance_handle
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    _instance_handle = kernel32.CreateMutexW(None, False, "Local\\TikTokContentManager.SingleInstance")
+    return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
 
 
 def main() -> int:
@@ -40,6 +54,13 @@ def main() -> int:
 
     setup_logging()
     log.info("Starting %s v%s (Python %s)", APP_NAME, APP_VERSION, sys.version.split()[0])
+
+    if not _single_instance():
+        log.info("Another copy is already running; exiting")
+        messagebox.showinfo(APP_NAME, f"{APP_NAME} is already open.\n\n"
+                            "Look for its window on the taskbar. Running two copies at once "
+                            "would download the same videos twice.")
+        return 0
 
     # Imported after logging so import-time problems are logged too.
     from services.app_context import AppContext
@@ -54,6 +75,10 @@ def main() -> int:
 
     ctk.set_appearance_mode(ctx.db.get_setting("theme"))
     window = MainWindow(ctx)
+    if ctx.repair_report:
+        report = ctx.repair_report
+        window.after(600, lambda: messagebox.showwarning(f"{APP_NAME} — database repaired",
+                                                         report.summary(), parent=window))
     window.mainloop()
     log.info("Exited cleanly")
     return 0

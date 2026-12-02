@@ -100,6 +100,9 @@ class Database:
         self._conn.execute("PRAGMA foreign_keys = ON")
         if str(path) != ":memory:":
             self._conn.execute("PRAGMA journal_mode = WAL")
+            # Flush every commit to disk: slower by microseconds, but a force-closed
+            # or crashed app never leaves a half-written database behind.
+            self._conn.execute("PRAGMA synchronous = FULL")
         self.initialize()
 
     # ------------------------------------------------------------------ core
@@ -290,6 +293,20 @@ class Database:
             params = list(statuses)
         sql += " ORDER BY id"
         return [QueueItem.from_row(r) for r in self.query(sql, params)]
+
+    # Downloading first, then waiting, paused, problems; finished items newest first.
+    _QUEUE_ORDER = ("CASE status WHEN 'downloading' THEN 0 WHEN 'pending' THEN 1 WHEN 'paused' THEN 2 "
+                    "WHEN 'failed' THEN 3 WHEN 'cancelled' THEN 4 ELSE 5 END, "
+                    "CASE WHEN status IN ('completed', 'failed', 'cancelled') THEN -id ELSE id END")
+
+    def queue_page(self, statuses: Sequence[str] | None, limit: int, offset: int = 0) -> list[QueueItem]:
+        """One page of the queue for display (see _QUEUE_ORDER)."""
+        sql, params = "SELECT * FROM download_queue", []
+        if statuses:
+            sql += f" WHERE status IN ({','.join('?' * len(statuses))})"
+            params = list(statuses)
+        sql += f" ORDER BY {self._QUEUE_ORDER} LIMIT ? OFFSET ?"
+        return [QueueItem.from_row(r) for r in self.query(sql, [*params, limit, offset])]
 
     def queue_counts(self) -> dict[str, int]:
         counts = {s: 0 for s in QueueStatus.ALL}

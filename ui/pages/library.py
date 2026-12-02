@@ -86,7 +86,14 @@ class LibraryPage(BasePage):
         self.refresh()
 
     def handle_queue_event(self, event) -> None:
-        if event.kind == "status" and event.status == "completed" and self.is_visible():
+        # Coalesce: many downloads finishing close together cause one refresh, not one each.
+        if (event.kind == "status" and event.status == "completed" and self.is_visible()
+                and getattr(self, "_event_job", None) is None):
+            self._event_job = self.after(2500, self._refresh_from_event)
+
+    def _refresh_from_event(self) -> None:
+        self._event_job = None
+        if self.is_visible():
             self._reload_creators()
             self.refresh()
 

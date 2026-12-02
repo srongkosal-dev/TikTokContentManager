@@ -5,6 +5,7 @@ import logging
 import threading
 
 from config.settings import DB_PATH
+from database import health
 from database.database import Database
 from modules.downloader import get_download_provider
 from modules.queue_manager import QueueManager
@@ -15,7 +16,14 @@ log = logging.getLogger(__name__)
 
 class AppContext:
     def __init__(self) -> None:
+        self.repair_report: health.RepairReport | None = None
+        if not health.is_healthy(DB_PATH):
+            self.repair_report = health.repair(DB_PATH, lambda p: Database(p).close())
         self.db = Database(DB_PATH)
+        try:
+            health.daily_backup(DB_PATH)
+        except Exception:  # noqa: BLE001 - a failed backup must never stop the app
+            log.exception("Database backup failed")
         self.videos = VideoService(self.db)
         restored = self.db.reset_interrupted()
         if restored:

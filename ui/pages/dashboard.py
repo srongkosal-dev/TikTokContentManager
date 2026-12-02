@@ -1,6 +1,8 @@
 """Dashboard: library totals, quick download, queue status and recent videos."""
 from __future__ import annotations
 
+import time
+
 import customtkinter as ctk
 
 from database.models import QueueStatus
@@ -11,6 +13,9 @@ from ui.async_utils import run_in_background
 from ui.components.video_card import VideoCard
 from ui.components.widgets import Card, EmptyState, StatCard, StatusPill
 from ui.pages.base_page import BasePage
+
+EVENT_GAP_MS = 1500   # coalesce queue events while downloads run
+STORAGE_GAP = 10.0    # seconds between storage rescans triggered by new downloads
 
 
 class DashboardPage(BasePage):
@@ -87,13 +92,26 @@ class DashboardPage(BasePage):
 
     # ------------------------------------------------------------------ data
     def on_show(self, **_kwargs) -> None:
+        self._refresh(full=True)
+
+    def _refresh(self, full: bool) -> None:
+        """Update the numbers; rebuild the recent lists / rescan storage only when needed."""
         stats = self.ctx.videos.dashboard_stats()
         self.stat_videos.set(f"{stats.total_videos:,}")
         self.stat_progress.set(f"{stats.in_progress:,}")
         for key, lbl in self.status_labels.items():
             lbl.configure(text=f"{stats.queue_counts.get(key, 0):,}")
-        self._load_storage()
-        self._render_recent()
+        changed = stats.total_videos != getattr(self, "_seen_total", None)
+        self._seen_total = stats.total_videos
+        now = time.monotonic()
+        if full or (changed and now - getattr(self, "_storage_at", 0.0) > STORAGE_GAP):
+            self._storage_at = now
+            self._load_storage()
+        recent = self.ctx.db.recent_videos(limit=6)
+        key = [(v.id, v.status, v.title) for v in recent]
+        if full or key != getattr(self, "_recent_key", None):
+            self._recent_key = key
+            self._render_recent(recent)
 
     def _load_storage(self) -> None:
         self.stat_files.set("…")
@@ -108,11 +126,10 @@ class DashboardPage(BasePage):
                           lambda _e: (self.stat_files.set("—", "could not read folder"),
                                       self.stat_storage.set("—")))
 
-    def _render_recent(self) -> None:
+    def _render_recent(self, videos) -> None:
         for body in (self.recent_card.body, self.preview_card.body):
             for w in body.winfo_children():
                 w.destroy()
-        videos = self.ctx.db.recent_videos(limit=6)
         if not videos:
             EmptyState(self.recent_card.body, t.Icons.DOWNLOAD, "No downloads yet",
                        "Videos you download will appear here.").grid(row=0, column=0, sticky="ew")
@@ -167,11 +184,12 @@ class DashboardPage(BasePage):
 
     def handle_queue_event(self, event) -> None:
         if event.kind in ("status", "queue") and self.is_visible() and getattr(self, "_job", None) is None:
-            self._job = self.after(400, self._refresh_from_event)
+            self._job = self.after(EVENT_GAP_MS, self._refresh_from_event)
 
     def _refresh_from_event(self) -> None:
         self._job = None
-        self.on_show()
+        if self.is_visible():
+            self._refresh(full=False)
 
     def _preview(self, video) -> None:
         self.play_video(video, on_hashtag=lambda tag: self.navigate("library", search=f"#{tag}"),

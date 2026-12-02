@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -17,6 +18,15 @@ from ui.components.widgets import Card, EmptyState, Notice
 from ui.pages.base_page import BasePage
 
 log = logging.getLogger(__name__)
+
+PAGE_SIZE = 30        # queue rows shown at once
+REFRESH_GAP = 0.8     # seconds between queue redraws while downloads are running
+QUEUE_FILTERS = {
+    "Active": (QueueStatus.DOWNLOADING, QueueStatus.PENDING, QueueStatus.PAUSED),
+    "Failed": (QueueStatus.FAILED, QueueStatus.CANCELLED),
+    "Completed": (QueueStatus.COMPLETED,),
+    "All": None,
+}
 
 
 class DownloaderPage(BasePage):
@@ -59,7 +69,7 @@ class DownloaderPage(BasePage):
         right.grid(row=0, column=1, sticky="nsew", padx=(t.GAP // 2, 0))
         rb = right.body
         rb.grid_columnconfigure(0, weight=1)
-        rb.grid_rowconfigure(3, weight=1)
+        rb.grid_rowconfigure(4, weight=1)
 
         self.progress = ProgressCard(rb)
         self.progress.grid(row=0, column=0, sticky="ew")
@@ -74,6 +84,25 @@ class DownloaderPage(BasePage):
 
         self.engine_label = ctk.CTkLabel(rb, text="", font=t.font(12), text_color=t.TEXT_MUTED, anchor="w")
         self.engine_label.grid(row=2, column=0, sticky="ew", pady=(10, 8))
+
+        # Filter tabs + paging: only PAGE_SIZE rows ever exist, however long the queue is.
+        nav = ctk.CTkFrame(rb, fg_color="transparent")
+        nav.grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        nav.grid_columnconfigure(1, weight=1)
+        self.filter = t.segmented(nav, list(QUEUE_FILTERS), command=lambda _v: self._change_filter())
+        self.filter.set("Active")
+        self.filter.grid(row=0, column=0, sticky="w")
+        self.prev_btn = t.secondary_button(nav, "‹", lambda: self._go(-1), width=36)
+        self.prev_btn.grid(row=0, column=2, padx=(8, 4))
+        self.page_label = ctk.CTkLabel(nav, text="", font=t.font(12), text_color=t.TEXT_MUTED, width=96)
+        self.page_label.grid(row=0, column=3)
+        self.next_btn = t.secondary_button(nav, "›", lambda: self._go(1), width=36)
+        self.next_btn.grid(row=0, column=4, padx=(4, 0))
+        self.page = 0
+        self._pool: list[QueueItemRow] = []
+        self._dirty = False
+        self._last_refresh = 0.0
+        self._refresh_job = None
         self.rows: dict[int, QueueItemRow] = {}
         self.row_actions = {
             "pause": lambda i: self.ctx.queue.pause(i.id),
@@ -85,8 +114,10 @@ class DownloaderPage(BasePage):
         }
 
         self.queue_list = t.scroll_frame(rb)
-        self.queue_list.grid(row=3, column=0, sticky="nsew")
+        self.queue_list.grid(row=4, column=0, sticky="nsew")
         self.queue_list.grid_columnconfigure(0, weight=1)
+        self.empty = EmptyState(self.queue_list, t.Icons.DOWNLOAD, "Queue is empty",
+                                "Add video links on the left to queue them.")
 
     # ------------------------------------------------------------------ data
     def on_show(self, urls: str | None = None, **_kwargs) -> None:
@@ -109,21 +140,55 @@ class DownloaderPage(BasePage):
         self.count_label.configure(text="  ·  ".join(parts), text_color=color)
 
     def refresh_queue(self) -> None:
-        for w in self.queue_list.winfo_children():
-            w.destroy()
-        self.rows = {}
+        """Redraw the visible page of the queue, reusing row widgets."""
+        self._dirty = False
+        self._last_refresh = time.monotonic()
         counts = self.ctx.db.queue_counts()
         self.progress.update_counts(counts)
         self._update_engine_state(counts)
-        items = self.ctx.db.list_queue()
-        if not items:
-            EmptyState(self.queue_list, t.Icons.DOWNLOAD, "Queue is empty",
-                       "Add video links on the left to queue them.").grid(row=0, column=0, sticky="ew")
-            return
+
+        statuses = QUEUE_FILTERS[self.filter.get()]
+        total = sum(counts.get(s, 0) for s in statuses) if statuses else sum(counts.values())
+        pages = max(1, -(-total // PAGE_SIZE))
+        self.page = max(0, min(self.page, pages - 1))
+        items = self.ctx.db.queue_page(statuses, PAGE_SIZE, self.page * PAGE_SIZE)
+        self.page_label.configure(text=f"{total:,} item{'s' if total != 1 else ''}" if pages == 1
+                                  else f"Page {self.page + 1} / {pages}")
+        self.prev_btn.configure(state="normal" if self.page > 0 else "disabled")
+        self.next_btn.configure(state="normal" if self.page < pages - 1 else "disabled")
+
+        self.rows = {}
         for i, item in enumerate(items):
-            row = QueueItemRow(self.queue_list, item, self.row_actions)
-            row.grid(row=i, column=0, sticky="ew", pady=3, padx=(0, 6))
+            if i == len(self._pool):
+                self._pool.append(QueueItemRow(self.queue_list, self.row_actions))
+            row = self._pool[i]
+            row.show(item)
+            if not row.winfo_manager():
+                row.grid(row=i, column=0, sticky="ew", pady=3, padx=(0, 6))
             self.rows[item.id] = row
+        for row in self._pool[len(items):]:
+            if row.winfo_manager():
+                row.grid_remove()
+
+        if items:
+            self.empty.grid_remove()
+        else:
+            if self.filter.get() != "All" and sum(counts.values()):
+                self.empty.set_text(f"No {self.filter.get().lower()} items",
+                                    "Other items are under the other tabs above.")
+            else:
+                self.empty.set_text("Queue is empty", "Add video links on the left to queue them.")
+            self.empty.grid(row=0, column=0, sticky="ew")
+
+    def _change_filter(self) -> None:
+        self.page = 0
+        self.refresh_queue()
+        self.queue_list._parent_canvas.yview_moveto(0)
+
+    def _go(self, delta: int) -> None:
+        self.page += delta
+        self.refresh_queue()
+        self.queue_list._parent_canvas.yview_moveto(0)
 
     def _update_engine_state(self, counts: dict[str, int] | None = None) -> None:
         counts = counts or self.ctx.db.queue_counts()
@@ -140,19 +205,27 @@ class DownloaderPage(BasePage):
 
     def handle_queue_event(self, event) -> None:
         """Called on the UI thread for each event from the queue manager."""
-        if event.kind == "progress" and event.item_id in self.rows:
-            self.rows[event.item_id].update_progress(event.progress, event.speed, event.eta)
+        if not self.is_visible():
+            self._dirty = True  # redraw once when the page is shown again
+            return
+        if event.kind == "progress":
+            if row := self.rows.get(event.item_id):
+                row.update_progress(event.progress, event.speed, event.eta)
         elif event.kind in ("status", "queue", "state"):
             self._refresh_soon()
 
     def _refresh_soon(self) -> None:
-        # Coalesce bursts of status events into one rebuild.
-        if getattr(self, "_refresh_job", None) is None:
-            self._refresh_job = self.after(150, self._do_refresh)
+        """Coalesce bursts of status events: at most one redraw every REFRESH_GAP seconds."""
+        if self._refresh_job is None:
+            wait = max(0.1, REFRESH_GAP - (time.monotonic() - self._last_refresh))
+            self._refresh_job = self.after(int(wait * 1000), self._do_refresh)
 
     def _do_refresh(self) -> None:
         self._refresh_job = None
-        self.refresh_queue()
+        if self.is_visible():
+            self.refresh_queue()
+        else:
+            self._dirty = True
 
     # ------------------------------------------------------------ queue actions
     def toggle_running(self) -> None:

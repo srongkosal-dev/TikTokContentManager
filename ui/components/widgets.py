@@ -92,13 +92,26 @@ class EmptyState(ctk.CTkFrame):
         ctk.CTkLabel(self, text=icon, font=t.icon_font(30), text_color=t.TEXT_FAINT,
                      width=64, height=64, corner_radius=32,
                      fg_color=t.SURFACE_ALT).grid(row=0, column=0, pady=(16, 12))
-        ctk.CTkLabel(self, text=title, font=t.font(15, "bold"),
-                     text_color=t.TEXT).grid(row=1, column=0)
-        if message:
-            ctk.CTkLabel(self, text=message, font=t.font(12), text_color=t.TEXT_MUTED,
-                         wraplength=420, justify="center").grid(row=2, column=0, pady=(4, 0))
+        self._title = ctk.CTkLabel(self, text=title, font=t.font(15, "bold"), text_color=t.TEXT)
+        self._title.grid(row=1, column=0)
+        self._message = ctk.CTkLabel(self, text=message, font=t.font(12), text_color=t.TEXT_MUTED,
+                                     wraplength=420, justify="center")
+        self._message.grid(row=2, column=0, pady=(4, 0))
+        if not message:
+            self._message.grid_remove()
         if action_text and action:
             t.secondary_button(self, action_text, action).grid(row=3, column=0, pady=(14, 16))
+
+    def set_text(self, title: str, message: str = "") -> None:
+        """Change the wording without rebuilding the widget."""
+        if self._title.cget("text") != title:
+            self._title.configure(text=title)
+        if self._message.cget("text") != message:
+            self._message.configure(text=message)
+        if message:
+            self._message.grid()
+        else:
+            self._message.grid_remove()
 
 
 class Notice(ctk.CTkFrame):
