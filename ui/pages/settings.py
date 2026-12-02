@@ -8,7 +8,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from config.settings import (APP_VERSION, CONCURRENCY_OPTIONS, DATA_DIR, QUALITY_OPTIONS,
+from config.settings import (APP_VERSION, CONCURRENCY_OPTIONS, DATA_DIR, FILE_LAYOUTS, QUALITY_OPTIONS,
                              THEME_OPTIONS)
 from modules import file_manager
 from modules.thumbnail_generator import find_ffmpeg
@@ -66,6 +66,10 @@ class SettingsPage(BasePage):
         self._row(db_, 2, "Duplicate detection", "Skip videos that are already in your library.")
         self.duplicates = t.switch(db_, width=48)
         self.duplicates.grid(row=2, column=1, sticky="e", pady=(14, 0))
+        self._row(db_, 3, "File layout",
+                  "How new downloads are saved, e.g. @creator\\1_caption.mp4 or @creator\\date_ID\\video.mp4.")
+        self.layout = t.option_menu(db_, FILE_LAYOUTS.values(), width=230)
+        self.layout.grid(row=3, column=1, sticky="e", pady=(14, 0))
 
         # ------------------------------------------------------------- data
         data = Card(scroll, "Data and privacy", "Everything stays on this computer")
@@ -124,6 +128,7 @@ class SettingsPage(BasePage):
         self.theme.set(s["theme"])
         self.concurrency.set(s["max_concurrent_downloads"])
         self.quality.set(s["default_quality"])
+        self.layout.set(FILE_LAYOUTS.get(s.get("file_layout", "numbered"), FILE_LAYOUTS["numbered"]))
         for widget, key in ((self.auto_create, "auto_create_folders"), (self.duplicates, "duplicate_detection")):
             widget.select() if s[key] == "1" else widget.deselect()
         run_in_background(self, find_ffmpeg,
@@ -161,6 +166,7 @@ class SettingsPage(BasePage):
             "default_quality": self.quality.get(),
             "auto_create_folders": "1" if auto_create else "0",
             "duplicate_detection": "1" if self.duplicates.get() else "0",
+            "file_layout": next(k for k, label in FILE_LAYOUTS.items() if label == self.layout.get()),
         })
         log.info("Settings saved")
         self.status.set("Settings saved.", "success")

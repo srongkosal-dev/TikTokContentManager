@@ -67,7 +67,8 @@ class BasePage(ctk.CTkFrame):
         self.winfo_toplevel()._preview = preview
 
     def open_video_folder(self, video: Video) -> None:
-        if not video.folder_path or not file_manager.open_path(video.folder_path):
+        target = video.video_path if video.video_path and Path(video.video_path).is_file() else video.folder_path
+        if not target or not file_manager.reveal(target):
             messagebox.showwarning("Folder not found", "The video folder is missing from disk.", parent=self)
 
     def delete_video(self, video: Video, after: Callable[[], None] | None = None, parent=None) -> None:

@@ -90,21 +90,27 @@ packaging/              PyInstaller spec, build script, icon generator
 
 1. Paste links on **Video Downloader** and select **Add to queue**, then **Start downloads**.
 2. Up to *Maximum concurrent downloads* (Settings) run at once, in background threads.
-3. Each video is saved to its own folder and recorded in SQLite:
+3. Each video is saved and recorded in SQLite. By default (**Settings → File layout →
+   Numbered videos per creator**) videos are numbered in download order, named after
+   their caption, with the extra files kept out of sight in a hidden `_info` folder:
 
    ```
    downloads\
    └── @creator_name\
-       └── 2026-11-28_7312345678901234567\   (upload date _ video ID)
-           ├── video.mp4
-           ├── caption.txt      original caption, exactly as published
-           ├── emojis.txt       one emoji per line
-           ├── hashtags.txt     one #hashtag per line
-           ├── thumbnail.jpg    creator's cover image (or a frame grabbed with FFmpeg)
-           └── metadata.json    source metadata + extracted fields
+       ├── 1_Maybe she will get a girl next time🤣.mp4
+       ├── 2_Plot twist😂 #grandma #family.mp4
+       └── _info\                       (hidden)
+           └── 1_Maybe she will get a girl next time🤣\
+               ├── caption.txt      original caption, exactly as published
+               ├── emojis.txt       one emoji per line
+               ├── hashtags.txt     one #hashtag per line
+               ├── thumbnail.jpg    creator's cover image (or a frame grabbed with FFmpeg)
+               └── metadata.json    source metadata + extracted fields
    ```
 
-   If a folder name is already taken, ` (2)`, ` (3)`… is added, so nothing is overwritten.
+   Numbers continue from the highest one already in the creator's folder, so nothing is
+   overwritten. The other layout, **One folder per video**, saves
+   `@creator_name\2026-11-28_<videoID>\video.mp4` with the same five files beside it.
    If writing the content files fails, the video is still saved; use
    **Settings → Rebuild content files** to recreate them. Videos downloaded by older
    versions get their content files automatically at startup.

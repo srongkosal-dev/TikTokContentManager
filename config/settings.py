@@ -11,7 +11,7 @@ from pathlib import Path
 
 APP_NAME = "TikTok Content Manager"
 APP_SLUG = "TikTokContentManager"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 
 def is_frozen() -> bool:
@@ -61,4 +61,11 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "auto_create_folders": "1",
     "duplicate_detection": "1",
     "default_quality": "Best available",
+    "file_layout": "numbered",
+}
+
+# How downloaded files are arranged in the output folder (setting "file_layout").
+FILE_LAYOUTS: dict[str, str] = {
+    "numbered": "Numbered videos per creator",   # @creator\1_caption.mp4 (+ hidden _info\1_caption\)
+    "folders": "One folder per video",           # @creator\YYYY-MM-DD_id\video.mp4 + content files
 }

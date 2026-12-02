@@ -219,44 +219,81 @@ class QueueManager:
             thread.start()
 
     def _folder_chooser(self, item: QueueItem):
-        """Return a callable that picks the item's folder once the video info is known.
+        """Return a callable that picks where the video is saved once its info is known.
 
-        New downloads get <output>/@creator/YYYY-MM-DD_videoID (with " (2)" etc.
-        if that folder is already taken); a resumed download reuses its folder.
+        The item's `folder_path` is its *content folder* (caption.txt etc.); the
+        video file name is derived from it (file_manager.output_stem), so a
+        resumed download finds its partial file again.
+
+        numbered: @creator/<n>_<caption>.mp4, content in hidden @creator/_info/<n>_<caption>/
+        folders:  @creator/YYYY-MM-DD_videoID/video.mp4, content in the same folder
         """
         def choose(info: dict) -> Path:
             if item.folder_path:
-                return Path(item.folder_path)
+                return file_manager.output_stem(item.folder_path)
             creator = info.get("uploader") or info.get("channel") or info.get("uploader_id")
-            base = file_manager.video_folder(self.videos.output_dir, creator, info.get("upload_date"),
-                                             str(info.get("id") or item.video_id or item.id))
-            with self._folder_lock:  # two workers must never get the same folder
-                folder, n = base, 2
-                while True:
-                    try:
-                        folder.mkdir(parents=True)
-                        break
-                    except FileExistsError:
-                        folder = base.with_name(f"{base.name} ({n})")
-                        n += 1
+            video_id = str(info.get("id") or item.video_id or item.id)
+            with self._folder_lock:  # two workers must never get the same name
+                if self.db.get_setting("file_layout") == "folders":
+                    base = file_manager.video_folder(self.videos.output_dir, creator,
+                                                     info.get("upload_date"), video_id)
+                    folder, n = base, 2
+                    while True:
+                        try:
+                            folder.mkdir(parents=True)
+                            break
+                        except FileExistsError:
+                            folder = base.with_name(f"{base.name} ({n})")
+                            n += 1
+                else:
+                    creator_dir = file_manager.creator_folder(self.videos.output_dir, creator)
+                    info_dir = creator_dir / file_manager.INFO_DIR
+                    info_dir.mkdir(parents=True, exist_ok=True)
+                    file_manager.hide_folder(info_dir)
+                    title = file_manager.caption_title(info.get("description") or info.get("title"), video_id)
+                    n = file_manager.next_number(creator_dir)
+                    while True:
+                        folder = info_dir / f"{n}_{title}"
+                        try:
+                            folder.mkdir()  # reserves the number until the download ends
+                            break
+                        except FileExistsError:
+                            n += 1
             self.db.update_queue_item(item.id, folder_path=str(folder))
             item.folder_path = str(folder)
-            return folder
+            return file_manager.output_stem(folder)
 
         return choose
 
-    def _relative(self, folder: Path) -> str:
+    def _relative(self, path: Path) -> str:
         try:
-            return str(folder.resolve().relative_to(Path(self.videos.output_dir).resolve()))
+            return str(path.resolve().relative_to(Path(self.videos.output_dir).resolve()))
         except ValueError:
-            return str(folder)
+            return str(path)
+
+    def _has_partial(self, item: QueueItem) -> bool:
+        """True if a paused/failed download left something on disk to resume."""
+        if not item.folder_path:
+            return False
+        folder = Path(item.folder_path)
+        if file_manager.stem_files(file_manager.output_stem(folder)):
+            return True
+        return folder.is_dir() and any(folder.iterdir())
 
     def _discard_partial(self, item: QueueItem) -> None:
-        if item.folder_path and not item.video_ref:
-            try:
-                file_manager.delete_folder(item.folder_path, self.videos.output_dir)
-            except OSError:
-                log.warning("Could not remove partial folder %s", item.folder_path)
+        """Remove an unfinished download: its partial video files and content folder."""
+        if not item.folder_path or item.video_ref:
+            return
+        root = self.videos.output_dir
+        try:
+            stem = file_manager.output_stem(item.folder_path)
+            for f in file_manager.stem_files(stem):
+                if file_manager.is_within(f, root):
+                    f.unlink(missing_ok=True)
+            file_manager.delete_folder(item.folder_path, root)  # also removes empty _info/@creator
+            file_manager.remove_empty_parents(stem.parent, root)
+        except OSError:
+            log.warning("Could not remove partial download %s", item.folder_path)
 
     def _run_item(self, item: QueueItem) -> None:
         started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -306,8 +343,7 @@ class QueueManager:
             return
         except DownloadFailed as exc:
             extra = {}
-            folder = Path(item.folder_path) if item.folder_path else None
-            if folder is None or not folder.exists() or not any(folder.iterdir()):
+            if not self._has_partial(item):
                 # Nothing partial to resume: don't leave an empty folder behind.
                 self._discard_partial(item)
                 extra["folder_path"] = None
@@ -354,7 +390,8 @@ class QueueManager:
         self.db.update_queue_item(item.id, status=QueueStatus.COMPLETED, progress=1.0, error=None,
                                   video_ref=video_ref, video_id=video_id)
         self.db.add_history(item.url, QueueStatus.COMPLETED,
-                            f"Saved to {self._relative(folder)} ({file_manager.format_bytes(result.file_size)})",
+                            f"Saved to {self._relative(result.video_path)} "
+                            f"({file_manager.format_bytes(result.file_size)})",
                             video_ref=video_ref, queue_ref=item.id, started_at=started)
         self._emit(QueueEvent("status", item.id, QueueStatus.COMPLETED))
         log.info("Downloaded %s -> %s", item.url, result.video_path)

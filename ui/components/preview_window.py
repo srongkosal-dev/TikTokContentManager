@@ -217,7 +217,9 @@ class PreviewWindow(ctk.CTkToplevel):
             self._flash("The video file is missing from disk.", t.DANGER)
 
     def _open_folder(self) -> None:
-        if not self.video.folder_path or not file_manager.open_path(self.video.folder_path):
+        v = self.video
+        target = v.video_path if v.video_path and Path(v.video_path).is_file() else v.folder_path
+        if not target or not file_manager.reveal(target):
             self._flash("The video folder is missing from disk.", t.DANGER)
 
     def _hashtag(self, tag: str) -> None:

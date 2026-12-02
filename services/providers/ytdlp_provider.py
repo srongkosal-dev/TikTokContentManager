@@ -204,18 +204,19 @@ class YtDlpProvider(BaseProvider):
     def download(
         self,
         url: str,
-        folder: Path | Callable[[dict], Path],
+        target: Path | Callable[[dict], Path],
         *,
         quality: str = "Best available",
         should_stop: Callable[[], str | None] = lambda: None,
         on_progress: Callable[[float, float | None, float | None], None] = lambda *_: None,
         skip_if: Callable[[dict], bool] | None = None,
     ) -> DownloadResult:
-        """Download one video into `folder` as video.<ext>.
+        """Download one video to `target` + ".<ext>" (target = path without extension,
+        e.g. ...\\@creator\\3_My caption  ->  ...\\@creator\\3_My caption.mp4).
 
-        `folder` may be a callable that receives the extracted video info and
-        returns the target folder, so the folder can be named after the
-        creator, upload date and video ID before downloading starts.
+        `target` may be a callable that receives the extracted video info and
+        returns that path, so the file can be named after the creator and
+        caption before downloading starts.
 
         Raises DownloadStopped when `should_stop()` returns a reason, and
         DownloadFailed for any other problem.
@@ -270,10 +271,11 @@ class YtDlpProvider(BaseProvider):
             if reason := should_stop():
                 raise DownloadStopped(reason)
 
-            # Step 2: decide the folder from that information, then download into it.
-            folder = Path(folder(info) if callable(folder) else folder)
-            folder.mkdir(parents=True, exist_ok=True)
-            with yt_dlp.YoutubeDL({**opts, "outtmpl": {"default": str(folder / "video.%(ext)s")}}) as ydl:
+            # Step 2: decide the file name from that information, then download to it.
+            stem = Path(target(info) if callable(target) else target)
+            stem.parent.mkdir(parents=True, exist_ok=True)
+            template = str(stem).replace("%", "%%") + ".%(ext)s"  # '%' in captions is literal
+            with yt_dlp.YoutubeDL({**opts, "outtmpl": {"default": template}}) as ydl:
                 info = ydl.process_ie_result(info, download=True)
         except DownloadStopped:
             raise
@@ -287,16 +289,17 @@ class YtDlpProvider(BaseProvider):
 
         if stop_reason:
             raise DownloadStopped(stop_reason[0])
-        path = self._find_output(info, folder)
+        path = self._find_output(info, stem)
         if path is None:
             raise DownloadFailed("Download finished but the video file was not found.")
         return DownloadResult(info=info, video_path=path, file_size=path.stat().st_size)
 
     @staticmethod
-    def _find_output(info: dict, folder: Path) -> Path | None:
+    def _find_output(info: dict, stem: Path) -> Path | None:
         for d in info.get("requested_downloads") or []:
             fp = d.get("filepath")
             if fp and Path(fp).is_file():
                 return Path(fp)
-        candidates = [p for p in folder.glob("video.*") if p.suffix not in (".part", ".ytdl")]
+        from modules.file_manager import stem_files
+        candidates = [p for p in stem_files(stem) if p.suffix not in (".part", ".ytdl")]
         return candidates[0] if candidates else None

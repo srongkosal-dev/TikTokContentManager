@@ -18,7 +18,8 @@ class StubProvider:
     def __init__(self):
         self.calls = []
 
-    def download(self, url, folder, *, quality, should_stop, on_progress, skip_if=None):
+    def download(self, url, target, *, quality, should_stop, on_progress, skip_if=None):
+        """Same contract as YtDlpProvider.download: `target` is the path without extension."""
         self.calls.append(url)
         vid = url.rsplit("/", 1)[-1]
         info = {"id": vid, "webpage_url": url, "uploader": "tester", "upload_date": "20261128",
@@ -27,22 +28,28 @@ class StubProvider:
             return DownloadResult(info=info, skipped=True)
         if "fail" in url:
             raise DownloadFailed("Video not found or no longer available.")
-        folder = folder(info) if callable(folder) else folder
+        stem = Path(target(info) if callable(target) else target)
+        stem.parent.mkdir(parents=True, exist_ok=True)
+        part = Path(str(stem) + ".mp4.part")   # like yt-dlp's resumable partial file
+        part.write_bytes(b"x" * 10)
         steps = 40 if "slow" in url else 2
         for i in range(steps):
             if reason := should_stop():
                 raise DownloadStopped(reason)
             on_progress((i + 1) / steps, 1000.0, 1)
             time.sleep(0.05 if "slow" in url else 0)
-        path = Path(folder) / "video.mp4"
+        path = Path(str(stem) + ".mp4")
         path.write_bytes(b"x" * 100)
+        part.unlink(missing_ok=True)
         return DownloadResult(info=info, video_path=path, file_size=100)
 
 
 @pytest.fixture
 def env(tmp_path):
     db = Database(tmp_path / "q.db")
-    db.set_settings({"output_dir": str(tmp_path / "out"), "max_concurrent_downloads": "2"})
+    # These tests cover the folder-per-video layout; test_numbered_layout.py covers the default.
+    db.set_settings({"output_dir": str(tmp_path / "out"), "max_concurrent_downloads": "2",
+                     "file_layout": "folders"})
     QueueManager.DELAY_BETWEEN_STARTS = 0
     provider = StubProvider()
     qm = QueueManager(db, VideoService(db), provider)

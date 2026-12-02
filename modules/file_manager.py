@@ -51,6 +51,84 @@ def video_folder(root: Path | str, creator: str | None, upload_date: str | None,
     return Path(root) / f"@{handle}" / safe_name(f"{date}_{video_id}", max_length=60)
 
 
+INFO_DIR = "_info"
+_NUMBERED = re.compile(r"^(\d+)_")
+
+
+def creator_folder(root: Path | str, creator: str | None) -> Path:
+    handle = safe_name((creator or "").lstrip("@"), max_length=60, fallback="unknown-creator")
+    return Path(root) / f"@{handle}"
+
+
+def caption_title(caption: str | None, video_id: str, max_length: int = 60) -> str:
+    """Short, file-name-safe title from the first line of a caption (falls back to the video ID)."""
+    first = next((line.strip() for line in (caption or "").splitlines() if line.strip()), "")
+    title = safe_name(first, max_length=max_length, fallback="")
+    return title or str(video_id)
+
+
+def next_number(folder: Path | str) -> int:
+    """Next free number for '<n>_title' files in `folder`, also counting reserved
+    names in its _info folder (downloads still in progress)."""
+    folder = Path(folder)
+    highest = 0
+    for place in (folder, folder / INFO_DIR):
+        if place.is_dir():
+            for entry in place.iterdir():
+                if m := _NUMBERED.match(entry.name):
+                    highest = max(highest, int(m.group(1)))
+    return highest + 1
+
+
+def hide_folder(path: Path | str) -> None:
+    """Mark a folder as hidden in Windows Explorer (no-op elsewhere)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        FILE_ATTRIBUTE_HIDDEN = 0x2
+        attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
+        if attrs != -1 and not attrs & FILE_ATTRIBUTE_HIDDEN:
+            ctypes.windll.kernel32.SetFileAttributesW(str(path), attrs | FILE_ATTRIBUTE_HIDDEN)
+    except Exception:  # noqa: BLE001 - cosmetic only
+        log.debug("Could not hide %s", path)
+
+
+def output_stem(folder_path: Path | str) -> Path:
+    """Where a video's file lives (without extension), given its content folder.
+
+    Numbered layout: content folder @creator/_info/<name>  ->  @creator/<name>
+    Folder layout:   content folder @creator/<date_id>     ->  @creator/<date_id>/video
+    """
+    folder = Path(folder_path)
+    if folder.parent.name == INFO_DIR:
+        return folder.parent.parent / folder.name
+    return folder / "video"
+
+
+def stem_files(stem: Path) -> list[Path]:
+    """Files named '<stem>.<anything>' (the video and any partial download pieces)."""
+    if not stem.parent.is_dir():
+        return []
+    prefix = stem.name + "."
+    return [p for p in stem.parent.iterdir() if p.is_file() and p.name.startswith(prefix)]
+
+
+def reveal(path: Path | str) -> bool:
+    """Open Explorer with the file selected (or open the folder)."""
+    p = Path(path)
+    if not p.exists():
+        return False
+    if sys.platform == "win32" and p.is_file():
+        try:
+            subprocess.Popen(["explorer", "/select,", str(p)])  # noqa: S603,S607 - user initiated
+            return True
+        except OSError:
+            pass
+    return open_path(p if p.is_dir() else p.parent)
+
+
 def ensure_dir(path: Path | str) -> Path:
     p = Path(path)
     p.mkdir(parents=True, exist_ok=True)

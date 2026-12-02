@@ -59,8 +59,18 @@ class VideoService:
 
     # -------------------------------------------------------------- library
     def delete_video(self, video: Video, delete_files: bool = True) -> bool:
-        if delete_files and video.folder_path:
-            if not file_manager.delete_folder(video.folder_path, self.output_dir):
+        """Remove a video from the library; with `delete_files`, also its video file and
+        content folder (only inside the output folder). Works for both file layouts."""
+        if delete_files:
+            root = self.output_dir
+            paths = [Path(p) for p in (video.video_path, video.folder_path) if p]
+            if any(p.exists() and not file_manager.is_within(p, root) for p in paths):
+                log.error("Refusing to delete files of %s outside %s", video.video_id, root)
+                return False
+            if video.video_path and Path(video.video_path).is_file():
+                Path(video.video_path).unlink()
+                file_manager.remove_empty_parents(Path(video.video_path).parent, root)
+            if video.folder_path and not file_manager.delete_folder(video.folder_path, root):
                 return False
         self.db.delete_video(video.id)
         log.info("Deleted video %s (files=%s)", video.video_id, delete_files)
