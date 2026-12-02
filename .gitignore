@@ -1,0 +1,21 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Your local data: database, logs and downloaded videos (never upload these)
+data/
+*.log
+downloads/*
+!downloads/.gitkeep
+
+# Build output (rebuild with packaging\build.ps1)
+build/
+dist/
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
