@@ -250,8 +250,12 @@ class QueueManager:
                     info_dir = creator_dir / file_manager.INFO_DIR
                     info_dir.mkdir(parents=True, exist_ok=True)
                     file_manager.hide_folder(info_dir)
-                    title = file_manager.caption_title(info.get("description") or info.get("title"), video_id)
                     n = file_manager.next_number(creator_dir)
+                    # Full caption in the name, as long as Windows' path limit allows
+                    # (budget leaves room for one more digit in the number).
+                    budget = file_manager.title_budget(info_dir, f"{n}0_")
+                    title = file_manager.caption_title(info.get("description") or info.get("title"),
+                                                       video_id, budget)
                     while True:
                         folder = info_dir / f"{n}_{title}"
                         try:

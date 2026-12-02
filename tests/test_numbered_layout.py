@@ -114,11 +114,74 @@ def test_delete_removes_video_and_info_then_numbers_continue(env):
     assert videos_in(creator)[-1].startswith("3_")  # never reuses a number below the highest
 
 
+REPORTED = "He’d go to war behind his apples😂😂😂 #toddlersoftiktok #family #microtia #toddlers #fyp"
+
+
+def test_caption_title_keeps_whole_caption():
+    # The caption from the bug report used to be cut after "#famil".
+    assert file_manager.caption_title(REPORTED, "1") == REPORTED
+    assert file_manager.caption_title("Line one\nline two\n\n#tag", "1") == "Line one line two #tag"
+
+
 def test_caption_title_is_safe():
-    assert file_manager.caption_title('Wow: "50%" off?\nsecond line', "1") == "Wow_ _50%_ off_"
+    assert file_manager.caption_title('Wow: "50%" off?', "1") == "Wow_ _50%_ off_"
     assert file_manager.caption_title("   \n  ", "7312") == "7312"
-    assert file_manager.caption_title("Funny 😂 #fyp", "1") == "Funny 😂 #fyp"
-    assert len(file_manager.caption_title("x" * 300, "1")) == 60
+    assert file_manager.caption_title("ends with dots...", "1") == "ends with dots"
+    assert file_manager.caption_title("CON", "9") == "9"
+
+
+def test_long_caption_is_cut_cleanly():
+    long = ("word " * 80).strip()
+    title = file_manager.caption_title(long, "1", 100)
+    assert file_manager.utf16_len(title) <= 100 and title.endswith("word")  # cut at a word break
+    emojis = "😂" * 80                                                       # 2 UTF-16 units each
+    title = file_manager.caption_title(emojis, "1", 101)
+    assert title == "😂" * 50                                                # never half an emoji
+    family = "a" * 95 + "👨‍👩‍👧"
+    assert file_manager.caption_title(family, "1", 100) == "a" * 95           # ZWJ emoji not split
+
+
+def test_title_budget_shrinks_for_deep_folders(tmp_path):
+    short = file_manager.title_budget(Path("C:/v/@a/_info"), "1_")
+    assert short == file_manager.MAX_TITLE
+    deep = Path("C:/" + "x" * 150) / "@creator" / "_info"
+    budget = file_manager.title_budget(deep, "12_")
+    total = file_manager.utf16_len(str(deep / ("12_" + "y" * budget) / "metadata.json"))
+    assert total <= file_manager.MAX_PATH
+
+
+class LongCaptionProvider(StubProvider):
+    """Stub with a very long, emoji-heavy caption."""
+
+    def download(self, url, target, **kw):
+        def target_with_caption(info):
+            info["description"] = REPORTED + " " + ("so funny 😂😂 " * 40)
+            return target(info)
+        return super().download(url, target_with_caption, **kw)
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_real_paths_stay_under_windows_limit(tmp_path, deep):
+    db = Database(tmp_path / "p.db")
+    # tmp_path is already ~80 characters; "deep" adds ~75 more.
+    out = tmp_path / ("deep_output_folder_" * 4 if deep else "o")
+    db.set_settings({"output_dir": str(out)})
+    QueueManager.DELAY_BETWEEN_STARTS = 0
+    qm = QueueManager(db, VideoService(db), LongCaptionProvider())
+    try:
+        db.add_to_queue([(f"https://t/@a/video/{i}", str(i)) for i in (61, 62)])
+        qm.start()
+        assert wait_for(lambda: all(s == "completed" for s in statuses(db).values()))
+        files = [p for p in out.rglob("*") if p.is_file()]
+        assert files and max(file_manager.utf16_len(str(p)) for p in files) <= file_manager.MAX_PATH
+        title = Path(VideoService(db).all_videos()[0].video_path).stem.split("_", 1)[1]
+        if deep:
+            assert REPORTED.startswith(title) and len(title) >= file_manager.MIN_TITLE  # shortened to fit
+        else:
+            assert title.startswith(REPORTED)  # the whole reported caption fits, nothing cut
+    finally:
+        qm.shutdown(2)
+        db.close()
 
 
 def test_output_stem_for_both_layouts(tmp_path):

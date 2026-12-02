@@ -60,11 +60,61 @@ def creator_folder(root: Path | str, creator: str | None) -> Path:
     return Path(root) / f"@{handle}"
 
 
-def caption_title(caption: str | None, video_id: str, max_length: int = 60) -> str:
-    """Short, file-name-safe title from the first line of a caption (falls back to the video ID)."""
-    first = next((line.strip() for line in (caption or "").splitlines() if line.strip()), "")
-    title = safe_name(first, max_length=max_length, fallback="")
-    return title or str(video_id)
+MAX_PATH = 259          # Windows/Explorer limit for a full path (UTF-16 units, excl. terminator)
+MAX_TITLE = 200         # never longer than this, even in a short output folder
+MIN_TITLE = 40          # still this much caption if the output folder is very deep
+_INFO_SUFFIX = len("\\metadata.json") + 4  # longest file in _info\<name>\, plus a little margin
+
+
+def utf16_len(text: str) -> int:
+    """Length as Windows counts it (emojis are usually 2 units, not 1)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def title_budget(info_dir: Path | str, prefix: str) -> int:
+    """How long a caption title may be so every file stays under Windows' path limit.
+
+    The deepest path is <info_dir>\\<prefix><title>\\metadata.json; the video file
+    (<creator>\\<prefix><title>.mp4 and yt-dlp's temporary '.f123.mp4.part') is shorter.
+    """
+    room = MAX_PATH - utf16_len(str(info_dir)) - 1 - utf16_len(prefix) - _INFO_SUFFIX
+    return max(MIN_TITLE, min(MAX_TITLE, room))
+
+
+def _clip(text: str, max_units: int) -> str:
+    """Cut `text` to `max_units` UTF-16 units without splitting an emoji, preferring a word break."""
+    import emoji
+
+    spans = {m["match_start"]: m["match_end"] for m in emoji.emoji_list(text)}
+    out, used, i = [], 0, 0
+    while i < len(text):
+        j = spans.get(i, i + 1)
+        if j < len(text) and text[j] == "️":
+            j += 1
+        piece = text[i:j]
+        if used + utf16_len(piece) > max_units:
+            break
+        out.append(piece)
+        used += utf16_len(piece)
+        i = j
+    clipped = "".join(out).rstrip("‍")
+    space = clipped.rfind(" ")
+    if space >= len(clipped) * 3 // 4:  # cut at the last word break if it doesn't lose much
+        clipped = clipped[:space]
+    return clipped
+
+
+def caption_title(caption: str | None, video_id: str, max_units: int = MAX_TITLE) -> str:
+    """File-name-safe title from the whole caption (all lines joined), as long as
+    `max_units` allows. Falls back to the video ID for an empty caption."""
+    text = re.sub(r"\s+", " ", caption or "").strip()       # line breaks become spaces
+    text = _INVALID_CHARS.sub("_", text)                     # \ / : * ? " < > | are not allowed
+    if utf16_len(text) > max_units:
+        text = _clip(text, max_units)
+    text = text.strip().rstrip(". ")                         # Windows drops trailing dots/spaces
+    if not text or text.upper() in _RESERVED:
+        return str(video_id)
+    return text
 
 
 def next_number(folder: Path | str) -> int:
