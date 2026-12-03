@@ -27,6 +27,12 @@ QUEUE_FILTERS = {
     "Completed": (QueueStatus.COMPLETED,),
     "All": None,
 }
+CLEAR_LABEL = "Clear…"
+CLEAR_CHOICES = {
+    "Clear finished": "clear_finished",      # completed, failed and cancelled items
+    "Clear waiting": "clear_waiting",        # everything not downloaded yet
+}
+TICK_MS = 1000
 
 
 class DownloaderPage(BasePage):
@@ -80,7 +86,9 @@ class DownloaderPage(BasePage):
         self.start_btn = t.primary_button(actions, "Start downloads", self.toggle_running, width=150)
         self.start_btn.grid(row=0, column=0)
         t.secondary_button(actions, "Retry failed", self.retry_failed, width=110).grid(row=0, column=1, padx=8)
-        t.secondary_button(actions, "Clear finished", self.clear_finished, width=120).grid(row=0, column=2)
+        self.clear_menu = t.option_menu(actions, list(CLEAR_CHOICES), command=self._clear_choice, width=130)
+        self.clear_menu.set(CLEAR_LABEL)
+        self.clear_menu.grid(row=0, column=2)
 
         self.engine_label = ctk.CTkLabel(rb, text="", font=t.font(12), text_color=t.TEXT_MUTED, anchor="w")
         self.engine_label.grid(row=2, column=0, sticky="ew", pady=(10, 8))
@@ -118,9 +126,22 @@ class DownloaderPage(BasePage):
         self.queue_list.grid_columnconfigure(0, weight=1)
         self.empty = EmptyState(self.queue_list, t.Icons.DOWNLOAD, "Queue is empty",
                                 "Add video links on the left to queue them.")
+        self.after(TICK_MS, self._tick)
+
+    def _tick(self) -> None:
+        """Once a second while downloading: refresh the run's elapsed time, speed and time left."""
+        try:
+            snap = self.ctx.queue.run_snapshot()
+            if snap and snap.running and self.is_visible():
+                self.progress.show_progress(self.ctx.db.queue_counts(), snap)
+        finally:
+            self.after(TICK_MS, self._tick)
 
     # ------------------------------------------------------------------ data
-    def on_show(self, urls: str | None = None, **_kwargs) -> None:
+    def on_show(self, urls: str | None = None, queue_filter: str | None = None, **_kwargs) -> None:
+        if queue_filter in QUEUE_FILTERS:
+            self.filter.set(queue_filter)
+            self.page = 0
         if urls:
             self.urls.insert("end", ("\n" if self._text().strip() else "") + urls)
             self.update_count()
@@ -144,7 +165,7 @@ class DownloaderPage(BasePage):
         self._dirty = False
         self._last_refresh = time.monotonic()
         counts = self.ctx.db.queue_counts()
-        self.progress.update_counts(counts)
+        self.progress.show_progress(counts, self.ctx.queue.run_snapshot())
         self._update_engine_state(counts)
 
         statuses = QUEUE_FILTERS[self.filter.get()]
@@ -309,7 +330,32 @@ class DownloaderPage(BasePage):
             self.result.set("Cancel or pause the download before removing it.", "warning")
         self.refresh_queue()
 
+    def _clear_choice(self, choice: str) -> None:
+        self.clear_menu.set(CLEAR_LABEL)
+        action = CLEAR_CHOICES.get(choice)
+        if action:
+            getattr(self, action)()
+
     def clear_finished(self) -> None:
         removed = self.ctx.queue.clear_finished()
         self.result.set(f"Removed {removed} finished item{'s' if removed != 1 else ''} from the queue.", "info")
+        self.refresh_queue()
+
+    def clear_waiting(self) -> None:
+        counts = self.ctx.db.queue_counts()
+        waiting = counts.get(QueueStatus.PENDING, 0) + counts.get(QueueStatus.PAUSED, 0)
+        if not waiting:
+            self.result.set("Nothing is waiting to download.", "info")
+            return
+        active = counts.get(QueueStatus.DOWNLOADING, 0)
+        note = (f"\n\nThe {active} download{'s' if active != 1 else ''} already in progress will finish."
+                if active else "")
+        if not messagebox.askyesno(
+                "Clear waiting videos",
+                f"Remove all {waiting:,} video{'s' if waiting != 1 else ''} that have not been downloaded yet "
+                f"from the queue?\n\nVideos you already downloaded stay in your library.{note}",
+                icon="warning", parent=self):
+            return
+        removed = self.ctx.queue.clear_waiting()
+        self.result.set(f"Removed {removed:,} waiting video{'s' if removed != 1 else ''} from the queue.", "info")
         self.refresh_queue()

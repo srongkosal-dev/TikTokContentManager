@@ -23,6 +23,7 @@ SHOW_OPTIONS = ("All videos", "Missing files")
 ALL_CREATORS = "All creators"
 CARD_WIDTH = 270
 PAGE_SIZE = 24
+EVENT_GAP_MS = 8000   # while downloads run, look for new videos at most this often
 
 
 class LibraryPage(BasePage):
@@ -89,13 +90,24 @@ class LibraryPage(BasePage):
         # Coalesce: many downloads finishing close together cause one refresh, not one each.
         if (event.kind == "status" and event.status == "completed" and self.is_visible()
                 and getattr(self, "_event_job", None) is None):
-            self._event_job = self.after(2500, self._refresh_from_event)
+            self._event_job = self.after(EVENT_GAP_MS, self._refresh_from_event)
 
     def _refresh_from_event(self) -> None:
+        """A download finished: rebuild the cards only if the videos on this page changed."""
         self._event_job = None
-        if self.is_visible():
-            self._reload_creators()
-            self.refresh()
+        if not self.is_visible():
+            return
+        self._reload_creators()
+        videos = self._query()
+        start = self.page * PAGE_SIZE
+        new_ids = [v.id for v in videos[start:start + PAGE_SIZE]]
+        old_ids = [v.id for v in self._videos[start:start + PAGE_SIZE]]
+        if new_ids == old_ids:
+            self._videos = videos
+            n = len(videos)
+            self.count_label.configure(text=f"{n:,} video{'s' if n != 1 else ''}")
+            return
+        self.refresh()
 
     def _reload_creators(self) -> None:
         values = [ALL_CREATORS] + [f"@{a}" for a in self.ctx.db.authors()]

@@ -26,6 +26,7 @@ from database.database import Database
 from database.models import QueueItem, QueueStatus
 from modules import file_manager
 from modules.downloader import DownloadFailed, DownloadStopped
+from modules.run_stats import RunSnapshot, RunStats
 from services.metadata_service import process_content
 
 log = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ class QueueEvent:
     speed: float | None = None      # bytes/second
     eta: float | None = None        # seconds
     message: str | None = None
+    size: int = 0                   # bytes saved (completed downloads)
 
 
 class QueueManager:
@@ -61,7 +63,8 @@ class QueueManager:
         self._shutdown = False
         self._wake = threading.Event()
         self._last_start = 0.0
-        self._dispatcher = threading.Thread(target=self._dispatch_loop, name="queue-dispatcher", daemon=True)
+        self._run: RunStats | None = None
+        self._dispatcher =threading.Thread(target=self._dispatch_loop, name="queue-dispatcher", daemon=True)
         self._dispatcher.start()
 
     # ---------------------------------------------------------------- state
@@ -74,13 +77,25 @@ class QueueManager:
             return list(self._workers)
 
     def start(self) -> None:
+        with self._lock:
+            if self._run is None or self._run.finished:
+                self._run = RunStats()
+            self._run.resume()
         self._running = True
         self._emit(QueueEvent("state", message="running"))
         self._wake.set()
 
+    def run_snapshot(self) -> RunSnapshot | None:
+        """Progress of the current (or last finished) download run, or None before the first one."""
+        with self._lock:
+            return self._run.snapshot() if self._run else None
+
     def pause_all(self) -> None:
         """Stop starting new downloads and pause the active ones."""
         self._running = False
+        with self._lock:
+            if self._run:
+                self._run.pause()
         for item_id in self.active_ids():
             self._request_stop(item_id, "pause")
         self._emit(QueueEvent("state", message="paused"))
@@ -157,6 +172,19 @@ class QueueManager:
         self._emit(QueueEvent("queue"))
         return n
 
+    def clear_waiting(self) -> int:
+        """Remove every item that has not been downloaded yet (pending and paused).
+
+        Downloads already in progress keep going; partial files of removed items are deleted.
+        """
+        waiting = [i for i in self.db.list_queue([QueueStatus.PENDING, QueueStatus.PAUSED])
+                   if not self._is_active(i.id)]
+        for item in waiting:
+            self._discard_partial(item)
+        n = self.db.remove_queue_items([i.id for i in waiting])
+        self._emit(QueueEvent("queue"))
+        return n
+
     def notify_added(self) -> None:
         self._emit(QueueEvent("queue"))
         self._wake.set()
@@ -167,6 +195,13 @@ class QueueManager:
             return item_id in self._workers
 
     def _emit(self, event: QueueEvent) -> None:
+        if event.kind == "status" and event.status in QueueStatus.FINISHED:
+            outcome = {QueueStatus.FAILED: "failed", QueueStatus.CANCELLED: "cancelled"}.get(event.status)
+            if outcome is None:
+                outcome = "skipped" if event.message == SKIPPED_NOTE else "saved"
+            with self._lock:
+                if self._run and not self._run.finished:
+                    self._run.record(outcome, event.size)
         self.events.put(event)
 
     def _request_stop(self, item_id: int, reason: str) -> None:
@@ -209,6 +244,9 @@ class QueueManager:
                     idle = not self._workers
                 if idle:  # nothing left to do
                     self._running = False
+                    with self._lock:
+                        if self._run:
+                            self._run.finish()
                     self._emit(QueueEvent("state", message="idle"))
                 return
             self._last_start = time.monotonic()
@@ -397,7 +435,7 @@ class QueueManager:
                             f"Saved to {self._relative(result.video_path)} "
                             f"({file_manager.format_bytes(result.file_size)})",
                             video_ref=video_ref, queue_ref=item.id, started_at=started)
-        self._emit(QueueEvent("status", item.id, QueueStatus.COMPLETED))
+        self._emit(QueueEvent("status", item.id, QueueStatus.COMPLETED, size=result.file_size or 0))
         log.info("Downloaded %s -> %s", item.url, result.video_path)
 
     def _finish_skipped(self, item: QueueItem, started: str, video_id: str | None = None) -> None:

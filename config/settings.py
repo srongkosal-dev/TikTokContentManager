@@ -11,7 +11,7 @@ from pathlib import Path
 
 APP_NAME = "TikTok Content Manager"
 APP_SLUG = "TikTokContentManager"
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.2.1"
 
 
 def is_frozen() -> bool:

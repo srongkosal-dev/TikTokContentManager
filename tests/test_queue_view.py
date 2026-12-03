@@ -115,3 +115,36 @@ def test_hidden_downloader_does_no_work(window):
         page.handle_queue_event(QueueEvent("status", 1, "downloading"))
     app.update()
     assert calls == [] and page._dirty and page._refresh_job is None
+
+
+def test_history_is_paged_and_built_in_slices(window):
+    app, ctx = window
+    for i in range(230):
+        ctx.db.add_history(f"https://www.tiktok.com/@u/video/{i}", "failed" if i % 10 == 0 else "completed",
+                           f"message {i}")
+    assert ctx.db.count_history() == 230 and ctx.db.count_history("failed") == 23
+    page_two = ctx.db.list_history(None, 50, 50)
+    assert len(page_two) == 50 and not {e.id for e in page_two} & {e.id for e in ctx.db.list_history(None, 50, 0)}
+
+    from ui.pages import history
+    app.show("history")
+    page = app.pages["history"]
+    assert len(page._pool) == history.BUILD_SLICE          # first slice only: the window stays responsive
+    deadline = time.time() + 10
+    while len(page._pool) < history.PAGE_SIZE and time.time() < deadline:
+        app.update()
+    assert len(page._pool) == history.PAGE_SIZE           # the rest arrived in later slices
+    assert page.page_label.cget("text") == "Page 1 / 5"
+
+    page._go(4)
+    assert sum(1 for r in page._pool if r.winfo_manager()) == 30   # last page: 230 - 4 * 50
+    page.filter.set("Failed")
+    page._change_filter()
+    assert page.count_label.cget("text") == "23 records"
+
+    from modules.queue_manager import QueueEvent
+    app.show("dashboard")
+    page.refresh = lambda: (_ for _ in ()).throw(AssertionError("hidden page must not redraw"))
+    page.handle_queue_event(QueueEvent("status", 1, "completed"))
+    app.update()
+    assert page._dirty

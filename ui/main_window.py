@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import sys
 from tkinter import messagebox
 
 import customtkinter as ctk
@@ -11,7 +12,9 @@ from config.settings import APP_NAME
 from services.app_context import AppContext
 from ui import theme as t
 from ui.theme import set_window_icon
+from ui.components.progress_card import remaining_count, run_details
 from ui.components.sidebar import Sidebar
+from ui.components.toast import Toast
 from ui.pages.base_page import BasePage
 from ui.pages.dashboard import DashboardPage
 from ui.pages.downloader import DownloaderPage
@@ -21,6 +24,25 @@ from ui.pages.profile_downloader import ProfileDownloaderPage
 from ui.pages.settings import SettingsPage
 
 log = logging.getLogger(__name__)
+
+
+def flash_taskbar(window) -> None:
+    """Flash the taskbar button until the window is focused (Windows only; harmless elsewhere)."""
+    if sys.platform != "win32" or window.focus_displayof() is not None:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class FLASHWINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD),
+                        ("uCount", wintypes.UINT), ("dwTimeout", wintypes.DWORD)]
+
+        hwnd = int(window.wm_frame(), 16)
+        info = FLASHWINFO(ctypes.sizeof(FLASHWINFO), hwnd, 0x3 | 0xC, 0, 0)  # FLASHW_ALL | FLASHW_TIMERNOFG
+        ctypes.windll.user32.FlashWindowEx(ctypes.byref(info))
+    except Exception:  # noqa: BLE001
+        log.debug("Could not flash the taskbar button", exc_info=True)
 
 PAGES: dict[str, type[BasePage]] = {
     "dashboard": DashboardPage,
@@ -58,6 +80,47 @@ class MainWindow(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.show("dashboard")
         self.after(150, self._poll_queue_events)
+        self._toast: Toast | None = None
+        self._announced_run: float | None = None
+        self._title_text = APP_NAME
+        self.after(1000, self._watch_run)
+
+    # ------------------------------------------------------------ run status
+    def _watch_run(self) -> None:
+        """Every second: show run progress in the window/taskbar title; announce when a run ends."""
+        try:
+            snap = self.ctx.queue.run_snapshot()
+            title = APP_NAME
+            if snap and not snap.finished and (snap.running or snap.processed):
+                counts = self.ctx.db.queue_counts()
+                total = snap.processed + remaining_count(counts)
+                state = "" if snap.running else "Paused · "
+                title = f"{state}{snap.processed:,}/{total:,} downloaded · {APP_NAME}"
+            elif snap and snap.finished and snap.processed and self._announced_run != snap.started_wall:
+                self._announced_run = snap.started_wall
+                self._announce_finished(snap)
+            if title != self._title_text:
+                self._title_text = title
+                self.title(title)
+        except Exception:  # noqa: BLE001 - status display must never break the window
+            log.exception("Run status update failed")
+        finally:
+            self.after(1000, self._watch_run)
+
+    def _announce_finished(self, snap) -> None:
+        counts_text, timing = run_details(snap, 0)
+        actions = []
+        if snap.failed:
+            actions.append(("View failed", lambda: self.show("downloader", queue_filter="Failed")))
+        actions.append(("Open library", lambda: self.show("library")))
+        if self._toast is not None and self._toast.winfo_exists():
+            self._toast.close()
+        self._toast = Toast(self, t.Icons.CHECK if not snap.failed else t.Icons.INFO,
+                            "Downloads finished", f"{counts_text}\n{timing}", actions,
+                            color=t.SUCCESS if not snap.failed else t.WARNING)
+        self.bell()
+        flash_taskbar(self)
+        log.info("Run finished: %s · %s", counts_text, timing)
 
     def _poll_queue_events(self) -> None:
         """Drain download events from worker threads and hand them to the pages."""

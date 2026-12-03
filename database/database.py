@@ -317,6 +317,18 @@ class Database:
     def remove_queue_item(self, item_id: int) -> None:
         self.execute("DELETE FROM download_queue WHERE id = ?", (item_id,))
 
+    def remove_queue_items(self, item_ids: Sequence[int]) -> int:
+        """Delete many queue rows in one transaction; returns how many were removed."""
+        removed = 0
+        with self._lock:
+            for start in range(0, len(item_ids), 500):
+                chunk = list(item_ids[start:start + 500])
+                removed += self._conn.execute(
+                    f"DELETE FROM download_queue WHERE id IN ({','.join('?' * len(chunk))})", chunk
+                ).rowcount
+            self._conn.commit()
+        return removed
+
     def get_queue_item(self, item_id: int) -> QueueItem | None:
         rows = self.query("SELECT * FROM download_queue WHERE id = ?", (item_id,))
         return QueueItem.from_row(rows[0]) if rows else None
@@ -374,15 +386,20 @@ class Database:
         return cur.rowcount
 
     # --------------------------------------------------------------- history
-    def list_history(self, status: str | None = None, limit: int = 500) -> list[HistoryEntry]:
+    def list_history(self, status: str | None = None, limit: int = 500, offset: int = 0) -> list[HistoryEntry]:
         sql = "SELECT * FROM download_history"
         params: list = []
         if status:
             sql += " WHERE status = ?"
             params.append(status)
-        sql += " ORDER BY finished_at DESC, id DESC LIMIT ?"
-        params.append(limit)
+        sql += " ORDER BY finished_at DESC, id DESC LIMIT ? OFFSET ?"
+        params += [limit, offset]
         return [HistoryEntry.from_row(r) for r in self.query(sql, params)]
+
+    def count_history(self, status: str | None = None) -> int:
+        if status:
+            return int(self.scalar("SELECT COUNT(*) FROM download_history WHERE status = ?", (status,)) or 0)
+        return int(self.scalar("SELECT COUNT(*) FROM download_history") or 0)
 
     def add_history(self, url: str, status: str, message: str | None = None,
                     video_ref: int | None = None, queue_ref: int | None = None,

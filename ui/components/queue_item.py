@@ -101,8 +101,21 @@ class QueueItemRow(ctk.CTkFrame):
                 else:
                     b.grid_remove()
         self.bar.set(max(0.0, min(1.0, item.progress or 0.0)))
+        self._show_bar(not (item.status in (QueueStatus.PENDING, QueueStatus.PAUSED) and not item.progress))
         self._set_detail(self._detail_text(item), t.DANGER if item.error and item.status == QueueStatus.FAILED
                          else t.TEXT_MUTED)
+
+    def _show_bar(self, visible: bool) -> None:
+        """Waiting rows hide their (empty) bar; the URL line then gets the bottom padding."""
+        if visible == getattr(self, "_bar_visible", None):
+            return
+        self._bar_visible = visible
+        if visible:
+            self.bar.grid()
+            self.url.grid_configure(pady=0)
+        else:
+            self.bar.grid_remove()
+            self.url.grid_configure(pady=(0, 10))
 
     def _click(self, index: int) -> None:
         if self.item is not None and index < len(self._keys):
@@ -132,6 +145,7 @@ class QueueItemRow(ctk.CTkFrame):
         if self.item is None:
             return
         self.item.progress = fraction
+        self._show_bar(True)
         self.bar.set(max(0.0, min(1.0, fraction)))
         parts = [f"{fraction:.0%}"]
         if speed:
